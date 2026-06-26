@@ -1,0 +1,560 @@
+<!doctype html>
+
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mina Transaction Broadcaster</title>
+    <style>
+      :root {
+        --bg: #f5f7fa;
+        --card: #ffffff;
+        --text: #111827;
+        --muted: #6b7280;
+        --border: #d1d5db;
+        --primary: #2563eb;
+        --primary-hover: #1d4ed8;
+        --success: #15803d;
+        --error: #b91c1c;
+        --code-bg: #111827;
+        --code-text: #f3f4f6;
+      }
+
+      body.dark {
+        --bg: #0f172a;
+        --card: #111827;
+        --text: #f3f4f6;
+        --muted: #9ca3af;
+        --border: #374151;
+        --primary: #3b82f6;
+        --primary-hover: #2563eb;
+        --success: #22c55e;
+        --error: #ef4444;
+        --code-bg: #020617;
+        --code-text: #f8fafc;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font-family: system-ui, sans-serif;
+      }
+
+      .container {
+        max-width: 1200px;
+        margin: 0 auto;
+        padding: 24px;
+      }
+
+      h1 {
+        margin-top: 0;
+      }
+
+      .toolbar {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+        margin-bottom: 16px;
+      }
+
+      button,
+      select {
+        min-height: 42px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: var(--card);
+        color: var(--text);
+        padding: 10px 14px;
+        cursor: pointer;
+      }
+
+      button.primary {
+        background: var(--primary);
+        color: white;
+        border: none;
+      }
+
+      button.primary:hover {
+        background: var(--primary-hover);
+      }
+
+      textarea {
+        width: 100%;
+        min-height: 420px;
+        resize: vertical;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: var(--card);
+        color: var(--text);
+        padding: 12px;
+        font-family: monospace;
+        font-size: 14px;
+      }
+
+      .results {
+        margin-top: 20px;
+        display: grid;
+        grid-template-columns: 1fr;
+        gap: 16px;
+      }
+
+      .card {
+        width: 100%;
+        min-width: 0;
+        background: var(--card);
+        border-radius: 10px;
+        padding: 16px;
+        border: 1px solid var(--border);
+        box-sizing: border-box;
+      }
+
+      .card > pre {
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
+
+      .success {
+        color: var(--success);
+      }
+
+      .error {
+        color: var(--error);
+      }
+
+      pre {
+        overflow-x: auto;
+        background: var(--code-bg);
+        color: var(--code-text);
+        padding: 12px;
+        border-radius: 8px;
+      }
+
+      .hash {
+        word-break: break-all;
+        font-family: monospace;
+      }
+
+      .small {
+        color: var(--muted);
+      }
+
+      .actions {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+        margin-top: 16px;
+      }
+
+      @media (max-width: 768px) {
+        .toolbar {
+          flex-direction: column;
+        }
+
+        button,
+        select {
+          width: 100%;
+        }
+
+        textarea {
+          min-height: 520px;
+        }
+      }
+    </style>
+  </head>
+
+  <body>
+    <div class="container">
+      <h1>Mina Transaction Broadcaster</h1>
+
+      <p class="small">
+        Paste a signed Mina transaction and broadcast it via REST and GraphQL.
+        The app auto-detects whether it is a Payment or Delegation transaction.
+      </p>
+
+      <div class="toolbar">
+        <select id="network">
+          <option value="mainnet">Mainnet</option>
+          <option value="devnet">Devnet</option>
+        </select>
+
+        <button id="formatBtn">Format JSON</button>
+
+        <button id="clearBtn">Clear</button>
+
+        <button id="themeBtn">🌙 Dark Mode</button>
+      </div>
+
+      <textarea id="payload">
+{
+  "signature": {
+    "field": "26156510........96918033",
+    "scalar": "11000365........9638030"
+  },
+  "publicKey": "B62qkMu6g........agndPX4",
+  "data": {
+    "to": "B62qmGRwX........BgUB4G4C",
+    "from": "B62qkMu6g........agndPX4",
+    "fee": "1000000",
+    "amount": "10000000000",
+    "nonce": "1",
+    "memo": "Send Payment",
+    "validUntil": "4294967295"
+  }
+}
+      </textarea>
+
+      <div class="actions">
+        <button id="broadcastBtn" class="primary">Broadcast Transaction</button>
+      </div>
+
+      <div id="results" class="results"></div>
+    </div>
+
+    <script>
+      const SEND_PAYMENT = `
+      mutation SendPayment(
+        $input: SendPaymentInput!,
+        $signature: SignatureInput!
+      ) {
+        sendPayment(
+          input: $input,
+          signature: $signature
+        ) {
+          payment {
+            hash
+          }
+        }
+      }
+      `;
+
+      const SEND_DELEGATION = `
+      mutation SendDelegation(
+        $input: SetDelegationInput!,
+        $signature: SignatureInput!
+      ) {
+        sendDelegation(
+          input: $input,
+          signature: $signature
+        ) {
+          delegation {
+            hash
+          }
+        }
+      }
+      `;
+
+      const payloadEl = document.getElementById("payload");
+      const resultsEl = document.getElementById("results");
+      const broadcastBtn = document.getElementById("broadcastBtn");
+
+      function getEndpoints() {
+        const network = document.getElementById("network").value;
+
+        if (network === "devnet") {
+          return {
+            rest: "https://devnet.api.minaexplorer.com/broadcast/transaction",
+            graphql: "https://api.minascan.io/node/devnet/v1/graphql",
+          };
+        }
+
+        return {
+          rest: "https://api.minaexplorer.com/broadcast/transaction",
+          graphql: "https://api.minascan.io/node/mainnet/v1/graphql",
+        };
+      }
+
+      function addCard(title, content, success = true) {
+        const div = document.createElement("div");
+
+        div.className = "card";
+
+        div.innerHTML = `
+          <h3 class="${success ? "success" : "error"}">
+            ${title}
+          </h3>
+          ${content}
+        `;
+
+        resultsEl.appendChild(div);
+      }
+
+      function looseParse(text) {
+        text = text.trim();
+        if (!text) throw new Error("No transaction data to parse");
+        text = text.replace(/'([^']*)'/g, '"$1"');
+        text = text.replace(/([{,]\s*)(\w+)(\s*:)/g, '$1"$2"$3');
+        text = text.replace(/,(\s*[}\]])/g, "$1");
+        return JSON.parse(text);
+      }
+
+      function detectTxType(payload) {
+        return payload.data &&
+          payload.data.amount !== undefined &&
+          payload.data.amount !== null
+          ? "payment"
+          : "delegation";
+      }
+
+      function clearResults() {
+        resultsEl.innerHTML = "";
+      }
+
+      function validatePayload(payload) {
+        if (!payload.publicKey) throw new Error("Missing publicKey");
+
+        if (!payload.signature?.field)
+          throw new Error("Missing signature.field");
+
+        if (!payload.signature?.scalar)
+          throw new Error("Missing signature.scalar");
+
+        if (!payload.data) throw new Error("Missing data");
+
+        const type = detectTxType(payload);
+        const required =
+          type === "delegation"
+            ? ["to", "from", "fee", "nonce", "validUntil"]
+            : ["to", "from", "fee", "amount", "nonce", "validUntil"];
+
+        for (const field of required) {
+          if (
+            payload.data[field] === undefined ||
+            payload.data[field] === null
+          ) {
+            throw new Error(`Missing data.${field}`);
+          }
+        }
+      }
+
+      async function fetchWithTimeout(url, options, timeout = 15000) {
+        const controller = new AbortController();
+
+        const timer = setTimeout(() => {
+          controller.abort();
+        }, timeout);
+
+        try {
+          return await fetch(url, {
+            ...options,
+            signal: controller.signal,
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      async function safeJson(response) {
+        const text = await response.text();
+
+        try {
+          return JSON.parse(text);
+        } catch {
+          return {
+            raw: text,
+          };
+        }
+      }
+
+      function transactionAlreadyExists(obj) {
+        const text = JSON.stringify(obj).toLowerCase();
+
+        return (
+          text.includes("already in mempool") ||
+          text.includes("already exists") ||
+          text.includes("duplicate transaction")
+        );
+      }
+
+      function copyHash(hash) {
+        navigator.clipboard.writeText(hash);
+
+        alert("Transaction hash copied");
+      }
+
+      window.copyHash = copyHash;
+
+      async function broadcastREST(payload) {
+        const { rest } = getEndpoints();
+
+        const response = await fetchWithTimeout(rest, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            publicKey: payload.publicKey,
+            signature: payload.signature,
+            payload: payload.data,
+          }),
+        });
+
+        const json = await safeJson(response);
+
+        return {
+          ok: response.ok,
+          status: response.status,
+          json,
+        };
+      }
+
+      async function broadcastGraphQL(payload, type) {
+        const { graphql } = getEndpoints();
+        const query = type === "delegation" ? SEND_DELEGATION : SEND_PAYMENT;
+
+        const response = await fetchWithTimeout(graphql, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            query,
+            variables: {
+              input: payload.data,
+              signature: payload.signature,
+            },
+          }),
+        });
+
+        const json = await safeJson(response);
+
+        return {
+          ok: response.ok,
+          status: response.status,
+          json,
+        };
+      }
+
+      function renderResult(title, result, hash) {
+        const duplicate = transactionAlreadyExists(result.json);
+        const success = duplicate || (result.ok && !result.json.errors);
+
+        let html = `
+          <p>Status: ${result.status}</p>
+        `;
+
+        if (duplicate) {
+          html += `
+            <p class="success">
+              Transaction already appears to exist in the mempool.
+            </p>
+          `;
+        }
+
+        if (hash) {
+          html += `
+            <p>
+              <strong>Hash:</strong>
+            </p>
+
+            <div class="hash">
+              ${hash}
+            </div>
+
+            <br>
+
+            <button
+              onclick="copyHash('${hash}')">
+              Copy Hash
+            </button>
+          `;
+        }
+
+        html += `
+          <pre>${JSON.stringify(result.json, null, 2)}</pre>
+
+      `;
+
+        addCard(title, html, success);
+      }
+
+      function applyTheme() {
+        const dark = localStorage.getItem("theme") === "dark";
+        document.body.classList.toggle("dark", dark);
+        document.getElementById("themeBtn").textContent = dark
+          ? "☀️ Light Mode"
+          : "🌙 Dark Mode";
+      }
+
+      document.getElementById("themeBtn").addEventListener("click", () => {
+        const dark = localStorage.getItem("theme") === "dark";
+        localStorage.setItem("theme", dark ? "light" : "dark");
+        applyTheme();
+      });
+
+      applyTheme();
+
+      document.getElementById("formatBtn").addEventListener("click", () => {
+        try {
+          const obj = looseParse(payloadEl.value);
+          payloadEl.value = JSON.stringify(obj, null, 2);
+        } catch (e) {
+          alert("Invalid JSON: " + e.message);
+        }
+      });
+
+      document.getElementById("clearBtn").addEventListener("click", () => {
+        if (confirm("Clear payload?")) {
+          payloadEl.value = "";
+        }
+      });
+
+      broadcastBtn.addEventListener("click", async () => {
+        clearResults();
+        broadcastBtn.disabled = true;
+        broadcastBtn.textContent = "Broadcasting...";
+
+        try {
+          const payload = looseParse(payloadEl.value);
+          const type = detectTxType(payload);
+          validatePayload(payload);
+          addCard(
+            "Validation",
+            `Payload looks valid (detected as ${type === "delegation" ? "Delegation" : "Payment"}).`,
+            true,
+          );
+
+          const [restResult, graphqlResult] = await Promise.allSettled([
+            broadcastREST(payload),
+            broadcastGraphQL(payload, type),
+          ]);
+
+          if (restResult.status === "fulfilled") {
+            const r = restResult.value;
+            const hash =
+              type === "delegation"
+                ? r.json?.data?.result?.delegation?.hash
+                : r.json?.data?.result?.payment?.hash;
+            renderResult("REST Result", r, hash);
+          } else {
+            addCard("REST Error", `<pre>${restResult.reason}</pre>`, false);
+          }
+
+          if (graphqlResult.status === "fulfilled") {
+            const r = graphqlResult.value;
+            const hash =
+              type === "delegation"
+                ? r.json?.data?.sendDelegation?.delegation?.hash
+                : r.json?.data?.sendPayment?.payment?.hash;
+            renderResult("GraphQL Result", r, hash);
+          } else {
+            addCard(
+              "GraphQL Error",
+              `<pre>${graphqlResult.reason}</pre>`,
+              false,
+            );
+          }
+        } catch (err) {
+          addCard("Validation Error", `<pre>${err.message}</pre>`, false);
+        } finally {
+          broadcastBtn.disabled = false;
+          broadcastBtn.textContent = "Broadcast Transaction";
+        }
+      });
+    </script>
+  </body>
+</html>
